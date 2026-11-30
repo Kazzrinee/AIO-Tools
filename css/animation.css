@@ -17,7 +17,6 @@
   to   { opacity: 1; }
 }
 
-/* Skeleton shimmer TANPA gradient: blok solid bergeser */
 .skel::after {
   content: '';
   position: absolute;
