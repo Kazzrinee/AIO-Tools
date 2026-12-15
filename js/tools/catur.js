@@ -1,265 +1,687 @@
-// catur.js — Game Catur (AI, Lokal, P2P) + Asisten Stockfish + History + Fullscreen
-import { toast } from './util.js';
 
-const CHESS_JS = 'https://cdn.jsdelivr.net/npm/chess.js@0.10.3/chess.min.js';
-const STOCKFISH_JS = 'https://cdn.jsdelivr.net/npm/stockfish.js@10.0.2/stockfish.js';
+// catur.js — 10 alat catur AIO Tools.
+const PIECES = { K:'♔',Q:'♕',R:'♖',B:'♗',N:'♘',P:'♙', k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟' };
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+const VALUES = { p:1,n:3,b:3,r:5,q:9,k:0 };
+const $ = (el, sel) => el.querySelector(sel);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const field = (label,id,value='') => `<div class="field"><label for="${id}">${label}</label><input id="${id}" value="${esc(value)}"></div>`;
+const action = (id,label,cls='btn btn-primary') => `<div class="tool-actions"><button class="${cls}" id="${id}" type="button">${label}</button></div>`;
 
-export async function caturGame(el) {
-  el.innerHTML = `<div class="result" style="text-align:center; padding:20px;">Memuat library Catur...</div>`;
-  try {
-    if (!window.Chess) await loadScript(CHESS_JS);
-    renderApp(el);
-  } catch (e) {
-    el.innerHTML = `<div class="error-state">Gagal memuat library: ${e.message}</div>`;
+function validFen(fen) {
+  const a=fen.trim().split(/\s+/);
+  if(a.length!==6) return false;
+  const ranks=a[0].split('/');
+  if(ranks.length!==8) return false;
+  for(const row of ranks){
+    let n=0;
+    for(const c of row){
+      if(/[1-8]/.test(c)) n+=+c;
+      else if(/[prnbqkPRNBQK]/.test(c)) n++;
+      else return false;
+    }
+    if(n!==8) return false;
   }
+  return /^[wb]$/.test(a[1]) &&
+    /^(K?Q?k?q?|-)$/.test(a[2]) &&
+    /^(-|[a-h][36])$/.test(a[3]) &&
+    /^\d+$/.test(a[4]) &&
+    /^[1-9]\d*$/.test(a[5]) &&
+    (a[0].match(/K/g)||[]).length===1 &&
+    (a[0].match(/k/g)||[]).length===1;
 }
 
-function loadScript(src) {
-  return new Promise((res, rej) => {
-    const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s);
+function boardHTML(fen, flip=false) {
+  const rows=fen.trim().split(/\s+/)[0].split('/');
+  let cells=[];
+  rows.forEach(row=>{
+    let arr=[];
+    for(const c of row){
+      if(/[1-8]/.test(c)) arr.push(...Array(+c).fill('.'));
+      else arr.push(c);
+    }
+    cells.push(arr);
   });
+  if(flip) cells=cells.slice().reverse().map(r=>r.slice().reverse());
+  return `<div class="aio-chess-board" style="display:grid;grid-template-columns:repeat(8,minmax(0,1fr));max-width:440px;border:2px solid var(--border);aspect-ratio:1;margin:12px auto;overflow:hidden">${cells.flatMap((row,r)=>row.map((piece,c)=>`<div style="display:grid;place-items:center;aspect-ratio:1;background:${(r+c)%2?'#b58863':'#f0d9b5'};color:${piece==='.'?'transparent':piece===piece.toUpperCase()?'#fffdf4':'#171717'};font:clamp(20px,6vw,42px)/1 'Segoe UI Symbol',serif;text-shadow:0 1px 2px #555;user-select:none">${PIECES[piece]||''}</div>`)).join('')}</div>`;
 }
 
-function renderApp(el) {
-  el.innerHTML = `
-    <style>
-      .chess-wrapper { display: flex; gap: 16px; justify-content: center; align-items: flex-start; flex-wrap: wrap; margin-top: 16px; }
-      .chess-main { flex: 1; min-width: 280px; max-width: 400px; }
-      .chess-sidebar { flex: 0 0 140px; background: var(--surface-2); border: var(--bw) solid var(--border); border-radius: var(--r-md); padding: 8px; height: 400px; overflow-y: auto; }
-      .chess-board { display: grid; grid-template-columns: repeat(8, 1fr); width: 100%; aspect-ratio: 1; border: 2px solid var(--border); border-radius: 4px; overflow: hidden; }
-      .chess-sq { display: flex; align-items: center; justify-content: center; font-size: 8vw; max-font-size: 32px; cursor: pointer; user-select: none; transition: background 0.1s; }
-      @media (min-width: 400px) { .chess-sq { font-size: 32px; } }
-      .chess-sq.light { background: #EBE4D4; color: #14110C; }
-      .chess-sq.dark { background: #9A4A28; color: #EBE4D4; }
-      .chess-sq.selected { background: var(--accent) !important; color: var(--accent-ink) !important; }
-      .chess-sq.valid { position: relative; }
-      .chess-sq.valid::after { content: ''; position: absolute; width: 25%; height: 25%; background: rgba(0,0,0,0.3); border-radius: 50%; }
-      .chess-controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-      .move-list { font-family: var(--font-mono); font-size: 13px; }
-      .move-row { display: flex; padding: 2px 4px; border-bottom: 1px solid var(--border-muted); }
-      .move-row:nth-child(even) { background: var(--surface); }
-      .move-num { width: 25px; color: var(--ink-muted); }
-      .move-w, .move-b { width: 50%; }
-      .fullscreen-active { position: fixed !important; inset: 0 !important; z-index: 9999 !important; background: var(--bg) !important; display: flex !important; flex-direction: column !important; align-items: center !important; padding: 16px !important; overflow-y: auto !important; }
-    </style>
-    <div id="chess-app">
-      <div class="chess-controls">
-        <button class="btn btn-sm" id="btn-mode-ai">Lawan AI</button>
-        <button class="btn btn-sm" id="btn-mode-p2p">Mabar P2P</button>
-        <button class="btn btn-sm" id="btn-hint" style="background:var(--cat-ai); color:#fff;">Cheat (Tanya AI)</button>
-        <button class="btn btn-sm" id="btn-fullscreen">Fullscreen</button>
+function show(el,msg){
+  const n=el.querySelector('[data-out]');
+  if(n)n.textContent=msg;
+}
+
+function copy(text){
+  if(navigator.clipboard?.writeText)
+    navigator.clipboard.writeText(text).catch(()=>{});
+}
+
+// 1. CHESS GAME
+export async function chessGame(el){
+  el.innerHTML=`
+    <div class="field"><p id="cg-status">Memuat mesin aturan catur…</p></div>
+    <div id="cg-board"></div>
+    <div class="tool-actions" style="display:flex;flex-wrap:wrap;gap:8px">
+      <button class="btn btn-primary" id="cg-undo">Undo</button>
+      <button class="btn" id="cg-redo">Redo</button>
+      <button class="btn" id="cg-flip">Balik papan</button>
+      <button class="btn" id="cg-reset">Mulai ulang</button>
+      <button class="btn" id="cg-pgn">Salin PGN</button>
+    </div>
+    <div class="field">
+      <label>Riwayat langkah</label>
+      <div id="cg-history" class="result" style="min-height:48px;white-space:pre-wrap">-</div>
+    </div>
+    <p class="muted" style="font-size:.85rem">
+      Mode lokal dua pemain. Koneksi internet diperlukan untuk memuat chess.js.
+      Stockfish/AI belum terpasang.
+    </p>`;
+
+  const status=$('#cg-status');
+  const board=$('#cg-board');
+  const hist=$('#cg-history');
+
+  let Chess;
+  try {
+    ({Chess}=await import(
+      'https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm'
+    ));
+  } catch {
+    status.textContent='Library catur gagal dimuat. Periksa koneksi internet.';
+    return;
+  }
+
+  let game=new Chess();
+  let redo=[];
+  let flip=false;
+  let selected=null;
+
+  const draw=()=>{
+    status.textContent=game.isGameOver()
+      ? (game.isCheckmate()
+        ? 'Skakmat. '+(game.turn()==='w'?'Hitam':'Putih')+' menang.'
+        : game.isDraw()?'Remis.':'Permainan selesai.')
+      : (game.turn()==='w'?'Giliran Putih':'Giliran Hitam')+
+        (game.isCheck()?' — Skak!':'');
+
+    const rows=game.board();
+    const order=flip
+      ? [...rows].reverse().map(r=>[...r].reverse())
+      : rows;
+
+    const last=game.history({verbose:true}).at(-1);
+    const targets=selected
+      ? game.moves({square:selected,verbose:true}).map(m=>m.to)
+      : [];
+
+    board.innerHTML=`
+      <div style="
+        display:grid;
+        grid-template-columns:repeat(8,minmax(0,1fr));
+        max-width:440px;
+        margin:12px auto;
+        border:2px solid var(--border);
+        overflow:hidden;
+      ">
+      ${order.flatMap((row,r)=>row.map((p,c)=>{
+        const sq=(flip?7-r:r)*8+(flip?7-c:c);
+        const name='abcdefgh'[sq%8]+(8-Math.floor(sq/8));
+        const isLast=last&&(last.from===name||last.to===name);
+        const isSelected=selected===name;
+        const isTarget=targets.includes(name);
+
+        return `
+          <button type="button"
+            data-sq="${name}"
+            aria-label="${name}"
+            style="
+              position:relative;
+              border:0;
+              padding:0;
+              aspect-ratio:1;
+              background:${isSelected?'#eab308':isLast?'#c5c85c':(r+c)%2?'#b58863':'#f0d9b5'};
+              font:clamp(20px,6vw,42px)/1 'Segoe UI Symbol',serif;
+              color:${p?(p.color==='w'?'#fffdf4':'#171717'):'transparent'};
+              text-shadow:0 1px 2px #555;
+            ">
+            ${p?PIECES[p.color==='w'?p.type.toUpperCase():p.type]:''}
+            ${isTarget?`<span style="
+              position:absolute;
+              width:${p?'85%':'22%'};
+              height:${p?'85%':'22%'};
+              border:${p?'4px solid #166534':'none'};
+              border-radius:50%;
+              background:${p?'transparent':'#166534'};
+              opacity:.55;
+              pointer-events:none;
+            "></span>`:''}
+          </button>`;
+      })).join('')}
+      </div>`;
+
+    const history=game.history();
+    hist.textContent=history.length
+      ? history.reduce((a,m,i)=>
+          a+(i%2===0?`${Math.floor(i/2)+1}. `:'')+
+          m+(i%2===1?'\n':' '),'')
+      : 'Belum ada langkah.';
+  };
+
+  board.addEventListener('click',e=>{
+    const b=e.target.closest('[data-sq]');
+    if(!b||game.isGameOver())return;
+
+    const sq=b.dataset.sq;
+    const piece=game.get(sq);
+
+    if(selected){
+      const available=game.moves({
+        square:selected,
+        verbose:true
+      });
+
+      const move=available.find(m=>m.to===sq);
+
+      if(move){
+        let promotion='q';
+
+        if(move.flags.includes('p')){
+          const choice=prompt(
+            'Promosi: q = Menteri, r = Benteng, b = Gajah, n = Kuda',
+            'q'
+          );
+
+          if(choice===null)return;
+          promotion=choice.toLowerCase();
+
+          if(!['q','r','b','n'].includes(promotion)){
+            status.textContent='Pilihan promosi tidak valid.';
+            return;
+          }
+        }
+
+        try{
+          game.move({
+            from:selected,
+            to:sq,
+            promotion
+          });
+          redo=[];
+          selected=null;
+          draw();
+          return;
+        }catch{}
+      }
+    }
+
+    if(piece&&piece.color===game.turn()){
+      selected=sq;
+    }else{
+      selected=null;
+    }
+    draw();
+  });
+
+  $('#cg-undo').onclick=()=>{
+    const m=game.undo();
+    if(m)redo.push(m);
+    selected=null;
+    draw();
+  };
+
+  $('#cg-redo').onclick=()=>{
+    const m=redo.pop();
+    if(m){
+      game.move({
+        from:m.from,
+        to:m.to,
+        promotion:m.promotion
+      });
+      selected=null;
+      draw();
+    }
+  };
+
+  $('#cg-flip').onclick=()=>{
+    flip=!flip;
+    selected=null;
+    draw();
+  };
+
+  $('#cg-reset').onclick=()=>{
+    game.reset();
+    redo=[];
+    selected=null;
+    draw();
+  };
+
+  $('#cg-pgn').onclick=()=>{
+    copy(game.pgn());
+  };
+
+  draw();
+}
+
+// 2. CHESS ANALYSIS
+export function chessAnalysis(el){
+  el.innerHTML=`
+    ${field('FEN posisi','ca-fen',START_FEN)}
+    ${action('ca-go','Analisis')}
+    <div class="result" data-out>
+      Masukkan FEN untuk melihat material dan giliran.
+    </div>`;
+
+  $('#ca-go').onclick=()=>{
+    const f=$('#ca-fen').value.trim();
+    if(!validFen(f)){
+      show(el,'FEN tidak valid atau susunan bidak tidak lengkap.');
+      return;
+    }
+
+    const board=f.split(/\s+/)[0];
+    let w=0,b=0;
+
+    for(const c of board){
+      const v=VALUES[c.toLowerCase()]||0;
+      if(c===c.toUpperCase()&&/[PNBRQ]/.test(c))w+=v;
+      else if(/[pnbrq]/.test(c))b+=v;
+    }
+
+    show(el,`Giliran: ${f.split(/\s+/)[1]==='w'?'Putih':'Hitam'}
+Material Putih: ${w}
+Material Hitam: ${b}
+Selisih: ${Math.abs(w-b)} poin untuk ${w===b?'imbang':w>b?'Putih':'Hitam'}.
+Catatan: ini hitungan material, bukan evaluasi engine.`);
+  };
+}
+
+// 3. OPENING EXPLORER
+const OPENINGS=[
+  ['Italian Game','1. e4 e5 2. Nf3 Nc6 3. Bc4','Mengembangkan bidak dengan cepat dan mengincar petak f7.'],
+  ['Ruy Lopez','1. e4 e5 2. Nf3 Nc6 3. Bb5','Memberi tekanan pada kuda c6 dan pusat hitam.'],
+  ['Sicilian Defense','1. e4 c5','Melawan kendali pusat putih secara asimetris.'],
+  ['French Defense','1. e4 e6 2. d4 d5','Menyerang pusat putih dengan ...d5.'],
+  ['Caro-Kann Defense','1. e4 c6 2. d4 d5','Membangun struktur yang kokoh dan menantang pusat.'],
+  ['Queen’s Gambit','1. d4 d5 2. c4','Menawarkan pion sayap untuk menekan pusat.'],
+  ['London System','1. d4 d5 2. Bf4','Sistem pengembangan yang mudah dikenali.'],
+  ['King’s Indian Defense','1. d4 Nf6 2. c4 g6 3. Nc3 Bg7','Fianchetto gajah dan siapkan serangan balik.']
+];
+
+export function openingExplorer(el){
+  el.innerHTML=`
+    <div class="field">
+      <label for="oe-select">Pilih opening</label>
+      <select id="oe-select">
+        ${OPENINGS.map((o,i)=>`<option value="${i}">${o[0]}</option>`).join('')}
+      </select>
+    </div>
+    <div class="result" id="oe-out"></div>`;
+
+  const draw=()=>{
+    const o=OPENINGS[+$('#oe-select').value];
+    $('#oe-out').innerHTML=`
+      <strong>${esc(o[0])}</strong>
+      <p style="font-family:var(--font-mono)">${esc(o[1])}</p>
+      <p>${esc(o[2])}</p>`;
+  };
+
+  $('#oe-select').onchange=draw;
+  draw();
+}
+
+// 4. CHESS PUZZLES
+const PUZZLES=[
+  {
+    q:'Kuda putih di f5 menyerang raja hitam di h6 dan ratu hitam di d6. Tema taktik apa yang paling mungkin?',
+    a:['Garpu (fork)','Pin','Skewer'],
+    correct:0,
+    why:'Garpu adalah serangan satu bidak terhadap dua atau lebih sasaran sekaligus.'
+  },
+  {
+    q:'Gajah mengunci kuda di depan raja sehingga kuda tidak aman bergerak. Ini disebut…',
+    a:['Decoy','Pin','Discovered attack'],
+    correct:1,
+    why:'Pin membatasi gerak bidak karena bidak di belakangnya lebih bernilai.'
+  },
+  {
+    q:'Satu bidak bergerak dan membuka serangan benteng di belakangnya. Ini disebut…',
+    a:['Serangan terbuka','Zugzwang','Promosi'],
+    correct:0,
+    why:'Discovered attack terjadi saat satu bidak membuka garis serangan bidak lain.'
+  }
+];
+
+export function chessPuzzles(el){
+  let i=0;
+
+  el.innerHTML=`
+    <div id="cp-q" class="result"></div>
+    <div id="cp-options" class="field"></div>
+    <div id="cp-feedback" aria-live="polite"></div>
+    <div class="tool-actions">
+      <button class="btn btn-primary" id="cp-next">Soal berikutnya</button>
+    </div>`;
+
+  const draw=()=>{
+    const p=PUZZLES[i];
+    $('#cp-q').textContent=`Soal ${i+1}/${PUZZLES.length}: ${p.q}`;
+    $('#cp-options').innerHTML=p.a.map((x,n)=>
+      `<button type="button" class="btn" data-a="${n}" style="margin:4px">${x}</button>`
+    ).join('');
+    $('#cp-feedback').textContent='';
+    $('#cp-next').disabled=true;
+  };
+
+  $('#cp-options').onclick=e=>{
+    const b=e.target.closest('[data-a]');
+    if(!b)return;
+    const p=PUZZLES[i];
+    $('#cp-feedback').textContent=
+      (+b.dataset.a===p.correct?'Benar. ':'Belum tepat. ')+p.why;
+    $('#cp-next').disabled=false;
+  };
+
+  $('#cp-next').onclick=()=>{
+    i=(i+1)%PUZZLES.length;
+    draw();
+  };
+
+  draw();
+}
+
+// 5. BOARD EDITOR
+export function boardEditor(el){
+  el.innerHTML=`
+    ${field('FEN posisi','be-fen',START_FEN)}
+    ${action('be-show','Tampilkan papan')}
+    <div id="be-board"></div>`;
+
+  $('#be-show').onclick=()=>{
+    const f=$('#be-fen').value.trim();
+    $('#be-board').innerHTML=validFen(f)
+      ?boardHTML(f)
+      :'<p class="error-state">Format FEN tidak valid.</p>';
+  };
+
+  $('#be-show').click();
+}
+
+// 6. FEN CONVERTER
+export function fenConverter(el){
+  el.innerHTML=`
+    <div class="field">
+      <label for="fc-fen">FEN</label>
+      <textarea id="fc-fen" rows="4">${START_FEN}</textarea>
+    </div>
+    ${action('fc-check','Validasi FEN')}
+    <div class="result" data-out>FEN standar siap diperiksa.</div>
+    <button type="button" class="btn" id="fc-copy">Salin FEN</button>`;
+
+  $('#fc-check').onclick=()=>{
+    show(el,validFen($('#fc-fen').value)
+      ?'Format FEN valid.'
+      :'FEN tidak valid. Pastikan 6 bagian, 8 baris, dan satu raja tiap sisi.');
+  };
+
+  $('#fc-copy').onclick=()=>{
+    copy($('#fc-fen').value.trim());
+  };
+}
+
+// 7. PGN VIEWER
+export function pgnViewer(el){
+  el.innerHTML=`
+    <div class="field">
+      <label for="pv-pgn">Tempel PGN</label>
+      <textarea id="pv-pgn" rows="9" placeholder='[Event "Friendly"]&#10;1. e4 e5 2. Nf3 Nc6 *'></textarea>
+    </div>
+    ${action('pv-go','Baca PGN')}
+    <div class="result" id="pv-out">Hasil PGN akan muncul di sini.</div>`;
+
+  $('#pv-go').onclick=()=>{
+    const raw=$('#pv-pgn').value.trim();
+    if(!raw){
+      $('#pv-out').textContent='Masukkan teks PGN.';
+      return;
+    }
+
+    const headers=[...raw.matchAll(/\[(\w+)\s+"([^"]*)"\]/g)]
+      .map(m=>`${m[1]}: ${m[2]}`);
+
+    const moves=raw
+      .replace(/\[[^\]]*\]/g,'')
+      .replace(/\{[^}]*\}/g,'')
+      .replace(/\([^)]*\)/g,'')
+      .replace(/\$\d+/g,'')
+      .replace(/\s+/g,' ')
+      .trim();
+
+    $('#pv-out').textContent=
+      (headers.length?headers.join('\n')+'\n\n':'')+
+      'Notasi langkah:\n'+moves;
+  };
+}
+
+// 8. CHESS CLOCK
+export function chessClock(el){
+  el.innerHTML=`
+    <div class="tool-grid-2">
+      <div class="field">
+        <label for="cc-min">Waktu awal (menit)</label>
+        <input id="cc-min" type="number" min="1" max="180" value="5">
       </div>
-      <div id="p2p-setup" style="display:none; background:var(--surface-2); padding:12px; border-radius:4px; margin-bottom:12px;">
-        <div style="display:flex; gap:8px; margin-bottom:8px;">
-          <button class="btn btn-sm" id="p2p-host">Buat Koneksi (Host)</button>
-          <button class="btn btn-sm" id="p2p-join">Terima Koneksi (Join)</button>
-        </div>
-        <input type="text" id="p2p-offer" placeholder="Kode Offer (dari Host)..." readonly style="width:100%; font-size:11px; margin-bottom:4px;">
-        <input type="text" id="p2p-answer" placeholder="Kode Answer (dari Join)..." style="width:100%; font-size:11px;">
-      </div>
-      <div class="chess-wrapper">
-        <div class="chess-main">
-          <div class="chess-board" id="board"></div>
-          <div id="status" style="text-align:center; font-weight:bold; margin-top:12px;">Giliran: Putih</div>
-        </div>
-        <div class="chess-sidebar">
-          <h4 style="margin-top:0; font-size:12px; text-transform:uppercase; margin-bottom:8px;">Riwayat</h4>
-          <div class="move-list" id="move-list"></div>
-        </div>
+      <div class="field">
+        <label for="cc-inc">Increment (detik)</label>
+        <input id="cc-inc" type="number" min="0" max="60" value="0">
       </div>
     </div>
-  `;
 
-  const app = el.querySelector('#chess-app');
-  const game = new Chess();
-  const boardEl = el.querySelector('#board');
-  const statusEl = el.querySelector('#status');
-  const historyEl = el.querySelector('#move-list');
-  let selectedSq = null;
-  let mode = 'local'; // 'local', 'ai', 'p2p'
-  let stockfish = null;
-  
-  // Setup WebRTC
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-  let dc = null;
+    <div class="tool-grid-2">
+      <button class="btn" id="cc-white" style="font-size:1.5rem;padding:24px">
+        Putih<br><span>05:00</span>
+      </button>
+      <button class="btn" id="cc-black" style="font-size:1.5rem;padding:24px">
+        Hitam<br><span>05:00</span>
+      </button>
+    </div>
 
-  pc.ondatachannel = (e) => { dc = e.channel; setupDC(); };
+    <div class="tool-actions">
+      <button class="btn btn-primary" id="cc-start">Mulai</button>
+      <button class="btn" id="cc-pause">Jeda</button>
+      <button class="btn" id="cc-reset">Reset</button>
+    </div>
+    <p id="cc-status" class="muted">Siap.</p>`;
 
-  const setupDC = () => {
-    dc.onmessage = (e) => {
-      const move = JSON.parse(e.data);
-      game.move(move);
-      renderBoard();
-      updateStatus();
-    };
+  let base=300,inc=0,t=[base,base],active=-1,last=0,timer=null;
+
+  const fmt=n=>
+    `${Math.floor(n/60).toString().padStart(2,'0')}:${Math.floor(n%60).toString().padStart(2,'0')}`;
+
+  const draw=()=>{
+    ['white','black'].forEach((s,i)=>
+      $(`#cc-${s}`).querySelector('span').textContent=fmt(t[i]));
   };
 
-  const updateStatus = () => {
-    if (game.in_checkmate()) {
-      statusEl.textContent = `SKAKMAT! ${game.turn() === 'w' ? 'Hitam' : 'Putih'} Menang!`;
-    } else if (game.in_draw()) {
-      statusEl.textContent = `SERI!`;
-    } else {
-      statusEl.textContent = `Giliran: ${game.turn() === 'w' ? 'Putih' : 'Hitam'}${game.in_check() ? ' (SKAK)' : ''}`;
+  const stop=()=>{
+    if(timer)clearInterval(timer);
+    timer=null;
+  };
+
+  const tick=()=>{
+    const now=Date.now();
+    if(active<0)return;
+    t[active]-=(now-last)/1000;
+    last=now;
+
+    if(t[active]<=0){
+      t[active]=0;
+      active=-1;
+      stop();
+      $('#cc-status').textContent='Waktu habis.';
     }
+
+    draw();
   };
 
-  const updateHistory = () => {
-    const history = game.history();
-    let html = '';
-    for (let i = 0; i < history.length; i += 2) {
-      html += `<div class="move-row">
-        <div class="move-num">${Math.floor(i/2) + 1}.</div>
-        <div class="move-w">${history[i]}</div>
-        <div class="move-b">${history[i+1] || ''}</div>
-      </div>`;
+  $('#cc-start').onclick=()=>{
+    if(active<0){
+      active=0;
+      last=Date.now();
     }
-    historyEl.innerHTML = html;
-    historyEl.scrollTop = historyEl.scrollHeight;
+    if(!timer)timer=setInterval(tick,100);
+    $('#cc-status').textContent='Jam berjalan.';
   };
 
-  // UI Controls
-  el.querySelector('#btn-mode-ai').onclick = () => { mode = 'ai'; toast('Mode Lawan AI Aktif (Anda = Putih)'); };
-  el.querySelector('#btn-mode-p2p').onclick = () => el.querySelector('#p2p-setup').style.display = 'block';
-  el.querySelector('#btn-fullscreen').onclick = () => {
-    app.classList.toggle('fullscreen-active');
-    if (app.classList.contains('fullscreen-active')) {
-      el.querySelector('#btn-fullscreen').textContent = 'Keluar Fullscreen';
-      // Force re-render board for new size
-      setTimeout(renderBoard, 50);
-    } else {
-      el.querySelector('#btn-fullscreen').textContent = 'Fullscreen';
-    }
+  $('#cc-pause').onclick=()=>{
+    tick();
+    active=-1;
+    stop();
+    $('#cc-status').textContent='Dijeda.';
   };
 
-  el.querySelector('#p2p-host').onclick = async () => {
-    mode = 'p2p';
-    dc = pc.createDataChannel('move'); setupDC();
-    const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
-    setTimeout(() => el.querySelector('#p2p-offer').value = JSON.stringify(pc.localDescription), 1000);
-  };
-
-  el.querySelector('#p2p-join').onclick = async () => {
-    mode = 'p2p';
-    const offerStr = el.querySelector('#p2p-offer').value;
-    if (!offerStr) return toast('Minta kode Offer dari Host dulu!');
-    await pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(offerStr)));
-    const answer = await pc.createAnswer(); await pc.setLocalDescription(answer);
-    setTimeout(() => el.querySelector('#p2p-answer').value = JSON.stringify(pc.localDescription), 1000);
-  };
-
-  const renderBoard = () => {
-    boardEl.innerHTML = '';
-    const board = game.board();
-    const unicode = { p: '♟', r: '♜', n: '♞', b: '♝', q: '♛', k: '♚', P: '♙', R: '♖', N: '♘', B: '♗', Q: '♕', K: '♔' };
-
-    for (let r = 0; r < 8; r++) {
-      for (let c = 0; c < 8; c++) {
-        const piece = board[r][c];
-        const sq = document.createElement('div');
-        const isLight = (r + c) % 2 === 0;
-        sq.className = `chess-sq ${isLight ? 'light' : 'dark'}`;
-        const coord = String.fromCharCode(97 + c) + (8 - r);
-        sq.dataset.sq = coord;
-        
-        if (piece) sq.textContent = unicode[piece.color === 'w' ? piece.type.toUpperCase() : piece.type];
-        if (selectedSq === coord) sq.classList.add('selected');
-        if (selectedSq && game.moves({ square: selectedSq, verbose: true }).some(m => m.to === coord)) {
-          sq.classList.add('valid');
-        }
-        sq.onclick = () => handleSquareClick(coord);
-        boardEl.appendChild(sq);
-      }
-    }
-  };
-
-  const handleSquareClick = (coord) => {
-    if (game.game_over()) return toast('Permainan Selesai!');
-    
-    if (selectedSq) {
-      const move = game.move({ from: selectedSq, to: coord, promotion: 'q' });
-      if (move) {
-        if (mode === 'p2p' && dc && dc.readyState === 'open') dc.send(JSON.stringify({ from: move.from, to: move.to, promotion: 'q' }));
-        selectedSq = null;
-        renderBoard();
-        updateStatus();
-        updateHistory();
-        
-        if (mode === 'ai' && game.turn() === 'b' && !game.game_over()) {
-          setTimeout(makeAIMove, 500);
-        }
-        return;
-      }
-    }
-    
-    const piece = game.get(coord);
-    if (piece && piece.color === game.turn()) {
-      selectedSq = coord;
-      renderBoard();
-    } else {
-      selectedSq = null;
-      renderBoard();
-    }
-  };
-
-  // Perbaikan Bug AI: Load Stockfish via Blob untuk menghindari CORS
-  const initStockfish = async () => {
-    if (stockfish) return;
-    toast('Memuat Mesin Catur AI (± 2MB)...');
-    try {
-      const response = await fetch(STOCKFISH_JS);
-      const text = await response.text();
-      const blob = new Blob([text], { type: 'application/javascript' });
-      stockfish = new Worker(URL.createObjectURL(blob));
-      stockfish.postMessage('uci');
-    } catch (e) {
-      toast('Gagal memuat AI: ' + e.message);
-    }
-  };
-
-  el.querySelector('#btn-hint').onclick = async () => {
-    if (game.game_over()) return;
-    if (!stockfish) await initStockfish();
-    toast('AI sedang menghitung langkah terbaik...');
-    stockfish.onmessage = (e) => {
-      const msg = e.data;
-      if (typeof msg === 'string' && msg.startsWith('bestmove')) {
-        const best = msg.split(' ')[1];
-        if (best && best !== '(none)') {
-          const from = best.slice(0, 2);
-          const to = best.slice(2, 4);
-          selectedSq = from;
-          renderBoard();
-          toast(`Saran AI: Pindahkan dari ${from} ke ${to}`);
-        }
-        stockfish.onmessage = null;
+  ['white','black'].forEach((s,i)=>{
+    $(`#cc-${s}`).onclick=()=>{
+      if(active!==i)return;
+      tick();
+      if(t[i]>0){
+        t[i]+=inc;
+        active=1-i;
+        last=Date.now();
+        if(!timer)timer=setInterval(tick,100);
       }
     };
-    stockfish.postMessage('position fen ' + game.fen());
-    stockfish.postMessage('go depth 10');
+  });
+
+  $('#cc-reset').onclick=()=>{
+    stop();
+    base=Math.max(60,Math.min(10800,(+$('#cc-min').value||5)*60));
+    inc=Math.max(0,Math.min(60,+$('#cc-inc').value||0));
+    t=[base,base];
+    active=-1;
+    draw();
+    $('#cc-status').textContent='Jam direset.';
   };
 
-  const makeAIMove = () => {
-    if (!stockfish) { initStockfish().then(() => makeAIMove()); return; }
-    statusEl.textContent = 'AI sedang berpikir...';
-    stockfish.onmessage = (e) => {
-      const msg = e.data;
-      if (typeof msg === 'string' && msg.startsWith('bestmove')) {
-        const best = msg.split(' ')[1];
-        if (best && best !== '(none)') {
-          game.move({ from: best.slice(0, 2), to: best.slice(2, 4), promotion: 'q' });
-          selectedSq = null;
-          renderBoard();
-          updateStatus();
-          updateHistory();
-        }
-        stockfish.onmessage = null;
-      }
-    };
-    stockfish.postMessage('position fen ' + game.fen());
-    stockfish.postMessage('go depth 10');
+  draw();
+}
+
+// 9. MATERIAL CALCULATOR
+export function materialCalculator(el){
+  const names=[
+    ['Pion','p',1],
+    ['Kuda','n',3],
+    ['Gajah','b',3],
+    ['Benteng','r',5],
+    ['Menteri','q',9]
+  ];
+
+  el.innerHTML=`
+    <div class="tool-grid-2">
+      <div>
+        <h3>Putih</h3>
+        ${names.map(([n,k])=>`
+          <div class="field">
+            <label for="mc-w-${k}">${n} (${VALUES[k]} poin)</label>
+            <input type="number" min="0" max="16"
+              value="${k==='p'?8:k==='q'?1:2}" id="mc-w-${k}">
+          </div>`).join('')}
+      </div>
+
+      <div>
+        <h3>Hitam</h3>
+        ${names.map(([n,k])=>`
+          <div class="field">
+            <label for="mc-b-${k}">${n} (${VALUES[k]} poin)</label>
+            <input type="number" min="0" max="16"
+              value="${k==='p'?8:k==='q'?1:2}" id="mc-b-${k}">
+          </div>`).join('')}
+      </div>
+    </div>
+
+    ${action('mc-go','Hitung material')}
+    <div class="result" data-out>Masukkan jumlah bidak.</div>`;
+
+  $('#mc-go').onclick=()=>{
+    let scores=[];
+
+    for(const side of ['w','b']){
+      scores.push(names.reduce((s,[n,k,v])=>
+        s+Math.max(0,Math.min(16,+$(`#mc-${side}-${k}`).value||0))*v,0));
+    }
+
+    show(el,`Putih: ${scores[0]} poin
+Hitam: ${scores[1]} poin
+${scores[0]===scores[1]
+  ?'Material seimbang.'
+  :`Keunggulan ${scores[0]>scores[1]?'Putih':'Hitam'}: ${Math.abs(scores[0]-scores[1])} poin.`}`);
+  };
+}
+
+// 10. OPENING TRAINER
+const TRAIN=[
+  {name:'Italian Game',moves:['e4','e5','Nf3','Nc6','Bc4']},
+  {name:'Queen’s Gambit',moves:['d4','d5','c4']},
+  {name:'Ruy Lopez',moves:['e4','e5','Nf3','Nc6','Bb5']}
+];
+
+export function openingTrainer(el){
+  let ix=0,step=0;
+
+  el.innerHTML=`
+    <div class="field">
+      <label for="ot-opening">Pilih opening</label>
+      <select id="ot-opening">
+        ${TRAIN.map((o,i)=>`<option value="${i}">${o.name}</option>`).join('')}
+      </select>
+    </div>
+
+    <div class="result" id="ot-prompt"></div>
+
+    <div class="field">
+      <label for="ot-answer">Langkah berikutnya (SAN)</label>
+      <input id="ot-answer" placeholder="Contoh: Nf3">
+    </div>
+
+    ${action('ot-check','Periksa langkah')}
+    <div id="ot-feedback" aria-live="polite"></div>
+    <button class="btn" id="ot-reset" type="button">Ulangi opening</button>`;
+
+  const draw=()=>{
+    $('#ot-prompt').textContent=
+      `${TRAIN[ix].name} — ${step} dari ${TRAIN[ix].moves.length} langkah. Urutan: ${TRAIN[ix].moves.slice(0,step).join(' ')||'Mulai dari posisi awal.'}`;
+    $('#ot-answer').value='';
   };
 
-  renderBoard();
-  updateHistory();
+  $('#ot-opening').onchange=()=>{
+    ix=+$('#ot-opening').value;
+    step=0;
+    draw();
+  };
+
+  $('#ot-check').onclick=()=>{
+    const got=$('#ot-answer').value.trim().replace(/[+#?!]/g,'');
+    const expected=TRAIN[ix].moves[step];
+
+    if(!expected){
+      $('#ot-feedback').textContent=
+        'Opening selesai. Tekan ulangi untuk latihan lagi.';
+      return;
+    }
+
+    if(got===expected){
+      step++;
+      $('#ot-feedback').textContent='Benar!';
+      draw();
+    }else{
+      $('#ot-feedback').textContent='Belum tepat. Coba lagi.';
+    }
+  };
+
+  $('#ot-reset').onclick=()=>{
+    step=0;
+    $('#ot-feedback').textContent='';
+    draw();
+  };
+
+  draw();
 }
